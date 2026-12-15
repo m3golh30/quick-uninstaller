@@ -31,6 +31,7 @@ import kotlin.concurrent.thread
 
 class AppItem(val pkg: String, val label: String, val icon: Drawable) {
     var busy = false
+    var selected = false
 }
 
 class MainActivity : Activity() {
@@ -46,6 +47,10 @@ class MainActivity : Activity() {
     private lateinit var statusBox: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var statusBtn: Button
+    private lateinit var barBox: LinearLayout
+    private lateinit var barDelete: Button
+    private lateinit var barAll: Button
+    private lateinit var barCancel: Button
 
     private val binderListener = Shizuku.OnBinderReceivedListener { runOnUiThread { refreshState() } }
     private val deadListener = Shizuku.OnBinderDeadListener { runOnUiThread { refreshState() } }
@@ -58,6 +63,24 @@ class MainActivity : Activity() {
         g.setColor(color)
         g.cornerRadius = dp(radiusDp).toFloat()
         return g
+    }
+
+    private fun cellBg(selected: Boolean): GradientDrawable {
+        val g = rounded(Color.parseColor(if (selected) "#22304A" else "#1A1C21"), 16)
+        if (selected) g.setStroke(dp(2), Color.parseColor("#3B7DDB"))
+        return g
+    }
+
+    private fun styledButton(text: String, color: String): Button {
+        val b = Button(this)
+        b.text = text
+        b.isAllCaps = false
+        b.setTextColor(Color.WHITE)
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.background = rounded(Color.parseColor(color), 12)
+        return b
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,10 +107,7 @@ class MainActivity : Activity() {
         statusText = TextView(this)
         statusText.setTextColor(Color.WHITE)
         statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        statusBtn = Button(this)
-        statusBtn.isAllCaps = false
-        statusBtn.setTextColor(Color.WHITE)
-        statusBtn.background = rounded(Color.parseColor("#3B7DDB"), 12)
+        statusBtn = styledButton("", "#3B7DDB")
         statusBox.addView(statusText)
         val btnParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
         btnParams.topMargin = dp(10)
@@ -112,8 +132,15 @@ class MainActivity : Activity() {
             }
         })
         val searchParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        searchParams.bottomMargin = dp(10)
+        searchParams.bottomMargin = dp(4)
         root.addView(search, searchParams)
+
+        val hint = TextView(this)
+        hint.text = "اضغطي على التطبيق لتحديده (عدة تطبيقات)، أو على زر حذف لحذفه مباشرة"
+        hint.setTextColor(Color.parseColor("#888888"))
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        hint.setPadding(dp(4), dp(2), dp(4), dp(8))
+        root.addView(hint)
 
         val grid = GridView(this)
         grid.numColumns = 3
@@ -121,10 +148,41 @@ class MainActivity : Activity() {
         grid.verticalSpacing = dp(8)
         grid.stretchMode = GridView.STRETCH_COLUMN_WIDTH
         grid.clipToPadding = false
-        grid.setPadding(0, 0, 0, dp(30))
+        grid.setPadding(0, 0, 0, dp(12))
         adapter = AppAdapter()
         grid.adapter = adapter
         root.addView(grid, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // شريط الإجراءات: يظهر عند تحديد تطبيق أو أكثر
+        barBox = LinearLayout(this)
+        barBox.orientation = LinearLayout.HORIZONTAL
+        barBox.visibility = View.GONE
+        barBox.setPadding(0, dp(8), 0, dp(24))
+        barDelete = styledButton("", "#D93B3B")
+        barAll = styledButton("تحديد الكل", "#3B7DDB")
+        barCancel = styledButton("إلغاء", "#4A4F59")
+        val p1 = LinearLayout.LayoutParams(0, dp(48), 2f)
+        p1.marginEnd = dp(6)
+        val p2 = LinearLayout.LayoutParams(0, dp(48), 1.2f)
+        p2.marginEnd = dp(6)
+        val p3 = LinearLayout.LayoutParams(0, dp(48), 1f)
+        barBox.addView(barDelete, p1)
+        barBox.addView(barAll, p2)
+        barBox.addView(barCancel, p3)
+        root.addView(barBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        barDelete.setOnClickListener { deleteItems(shown.filter { it.selected }) }
+        barAll.setOnClickListener {
+            val allSelected = shown.isNotEmpty() && shown.all { it.selected || it.busy }
+            for (a in shown) if (!a.busy) a.selected = !allSelected
+            adapter.notifyDataSetChanged()
+            updateBar()
+        }
+        barCancel.setOnClickListener {
+            for (a in all) a.selected = false
+            adapter.notifyDataSetChanged()
+            updateBar()
+        }
 
         setContentView(root)
 
@@ -224,6 +282,22 @@ class MainActivity : Activity() {
         }
         title.text = getString(R.string.app_name) + " (" + all.size + ")"
         adapter.notifyDataSetChanged()
+        updateBar()
+    }
+
+    private fun updateBar() {
+        val n = shown.count { it.selected }
+        barBox.visibility = if (n > 0) View.VISIBLE else View.GONE
+        barDelete.text = "حذف المحدد (" + n + ")"
+        val allSelected = shown.isNotEmpty() && shown.all { it.selected || it.busy }
+        barAll.text = if (allSelected) "إلغاء الكل" else "تحديد الكل"
+    }
+
+    private fun toggle(item: AppItem) {
+        if (item.busy) return
+        item.selected = !item.selected
+        adapter.notifyDataSetChanged()
+        updateBar()
     }
 
     private fun toast(msg: String) {
@@ -249,29 +323,45 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun deleteApp(item: AppItem) {
-        if (item.busy) return
-        item.busy = true
+    // الحذف (يمسح التطبيق مع بياناته وكاشه). أمر واحد لكل تطبيق، وبالتتابع.
+    private fun deleteItems(items: List<AppItem>) {
+        val todo = items.filter { !it.busy }
+        if (todo.isEmpty()) return
+        for (a in todo) {
+            a.busy = true
+            a.selected = false
+        }
         adapter.notifyDataSetChanged()
+        updateBar()
         thread {
-            val error: String? = try {
-                run(arrayOf("sh", "-c", "pm clear " + item.pkg))
-                val res = run(arrayOf("sh", "-c", "pm uninstall " + item.pkg))
-                run(arrayOf("sh", "-c", "pm trim-caches 999G"))
-                if (res.second.contains("Success")) null else res.second.ifEmpty { "code " + res.first }
-            } catch (e: Throwable) {
-                e.message ?: e.toString()
+            var ok = 0
+            val failed = ArrayList<String>()
+            for (item in todo) {
+                val error: String? = try {
+                    val res = run(arrayOf("sh", "-c", "pm uninstall " + item.pkg))
+                    if (res.second.contains("Success")) null else res.second.ifEmpty { "code " + res.first }
+                } catch (e: Throwable) {
+                    e.message ?: e.toString()
+                }
+                if (error == null) ok++ else failed.add(item.label + ": " + error)
+                runOnUiThread {
+                    item.busy = false
+                    if (error == null) {
+                        all.remove(item)
+                        applyFilter()
+                    } else {
+                        adapter.notifyDataSetChanged()
+                        updateBar()
+                    }
+                }
             }
             runOnUiThread {
-                item.busy = false
-                if (error == null) {
-                    all.remove(item)
-                    applyFilter()
-                    toast("تم حذف " + item.label)
-                } else {
-                    adapter.notifyDataSetChanged()
-                    toast("فشل الحذف: " + error)
+                val msg = when {
+                    failed.isEmpty() && todo.size == 1 -> "تم حذف " + todo[0].label
+                    failed.isEmpty() -> "تم حذف " + ok + " تطبيق"
+                    else -> "تم حذف " + ok + "، وفشل " + failed.size + ": " + failed[0]
                 }
+                toast(msg)
             }
         }
     }
@@ -287,7 +377,6 @@ class MainActivity : Activity() {
             val cell = LinearLayout(this@MainActivity)
             cell.orientation = LinearLayout.VERTICAL
             cell.gravity = Gravity.CENTER_HORIZONTAL
-            cell.background = rounded(Color.parseColor("#1A1C21"), 16)
             cell.setPadding(dp(8), dp(12), dp(8), dp(10))
 
             val icon = ImageView(this@MainActivity)
@@ -305,13 +394,8 @@ class MainActivity : Activity() {
             nameParams.bottomMargin = dp(8)
             cell.addView(name, nameParams)
 
-            val btn = Button(this@MainActivity)
-            btn.isAllCaps = false
-            btn.setTextColor(Color.WHITE)
-            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            btn.minHeight = 0
-            btn.minimumHeight = 0
-            btn.background = rounded(Color.parseColor("#D93B3B"), 10)
+            val btn = styledButton("حذف", "#D93B3B")
+            btn.isFocusable = false
             cell.addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)))
 
             cell.tag = Holder(icon, name, btn)
@@ -323,10 +407,12 @@ class MainActivity : Activity() {
             val v = convertView ?: buildCell()
             val h = v.tag as Holder
             h.icon.setImageDrawable(item.icon)
-            h.name.text = item.label
+            h.name.text = if (item.selected) "✓ " + item.label else item.label
             h.btn.isEnabled = !item.busy
             h.btn.text = if (item.busy) "..." else "حذف"
-            h.btn.setOnClickListener { deleteApp(item) }
+            h.btn.setOnClickListener { deleteItems(listOf(item)) }
+            v.setOnClickListener { toggle(item) }
+            v.background = cellBg(item.selected)
             v.alpha = if (item.busy) 0.4f else 1f
             return v
         }

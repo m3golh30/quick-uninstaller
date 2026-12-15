@@ -11,8 +11,25 @@ android {
         applicationId = "com.example.quickuninstaller"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // يزيد تلقائياً مع كل بناء على GitHub
+        val run = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionCode = run
+        versionName = "1." + run
+    }
+
+    signingConfigs {
+        create("shared") {
+            storeFile = rootProject.file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("shared")
+        }
     }
 
     compileOptions {
